@@ -773,12 +773,19 @@ class OvertimeSubmissionService
         $isHoliday = $this->holidayRepo->isBlockedDate($date);
 
         if ($isWeekend || $isHoliday) {
-            [$todayWeekStart] = LeaveRepository::workWeekBoundsForDate($today->format('Y-m-d'));
+            $todayIso = $today->format('Y-m-d');
+            [$todayWeekStart] = LeaveRepository::workWeekBoundsForDate($todayIso);
             [$dateWeekStart, $weekEnd] = LeaveRepository::workWeekBoundsForDate($date);
 
-            if ($dateWeekStart !== $todayWeekStart) {
+            $inCurrentWeek = $dateWeekStart === $todayWeekStart;
+            $earlyHolidayAllowed = $isHoliday
+                && !$inCurrentWeek
+                && $this->isEarlyHolidayFilingDay($todayIso)
+                && $this->isInLeadingHolidayRun($date, $todayWeekStart);
+
+            if (!$inCurrentWeek && !$earlyHolidayAllowed) {
                 return $isHoliday
-                    ? 'Only holidays in the current week can be selected.'
+                    ? 'Only holidays in the current week, or next week\'s opening holiday run on the previous week\'s last working day, can be selected.'
                     : 'Only weekends in the current week can be selected.';
             }
 
@@ -797,5 +804,78 @@ class OvertimeSubmissionService
         }
 
         return null;
+    }
+
+    /**
+     * Last Mon–Fri working day of the week containing $weekStartMonday:
+     * Friday unless that date is a holiday, then walk back toward Monday.
+     */
+    private function lastWorkingDayOfWeek(string $weekStartMonday): string
+    {
+        $friday = \DateTime::createFromFormat('Y-m-d', $weekStartMonday);
+        if (!$friday) {
+            return $weekStartMonday;
+        }
+        $friday->modify('+4 days');
+
+        for ($i = 0; $i < 5; $i++) {
+            $candidate = clone $friday;
+            $candidate->modify("-{$i} days");
+            $iso = $candidate->format('Y-m-d');
+            if (!$this->holidayRepo->isBlockedDate($iso)) {
+                return $iso;
+            }
+        }
+
+        return $friday->format('Y-m-d');
+    }
+
+    /**
+     * True when today is this work week's last working day
+     * (the filing day for next week's opening holiday run).
+     */
+    private function isEarlyHolidayFilingDay(string $todayIso): bool
+    {
+        [$todayWeekStart] = LeaveRepository::workWeekBoundsForDate($todayIso);
+
+        return $todayIso === $this->lastWorkingDayOfWeek($todayWeekStart);
+    }
+
+    /**
+     * Contiguous holiday run from the Monday of the week after $todayWeekStart.
+     * e.g. Mon+Tue holidays → both; Mon+Wed (Tue normal) → only Mon.
+     *
+     * @return array<string, true>
+     */
+    private function leadingHolidayRun(string $nextWeekMonday): array
+    {
+        $run = [];
+        $day = \DateTime::createFromFormat('Y-m-d', $nextWeekMonday);
+        if (!$day) {
+            return $run;
+        }
+
+        for ($i = 0; $i < 5; $i++) {
+            $iso = $day->format('Y-m-d');
+            if (!$this->holidayRepo->isBlockedDate($iso)) {
+                break;
+            }
+            $run[$iso] = true;
+            $day->modify('+1 day');
+        }
+
+        return $run;
+    }
+
+    private function isInLeadingHolidayRun(string $date, string $todayWeekStart): bool
+    {
+        $nextWeekMonday = \DateTime::createFromFormat('Y-m-d', $todayWeekStart);
+        if (!$nextWeekMonday) {
+            return false;
+        }
+        $nextWeekMonday->modify('+7 days');
+        $run = $this->leadingHolidayRun($nextWeekMonday->format('Y-m-d'));
+
+        return isset($run[$date]);
     }
 }

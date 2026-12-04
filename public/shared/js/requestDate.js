@@ -80,6 +80,71 @@ function isInCurrentWorkWeek(isoDate) {
   return current.start === target.start && current.end === target.end;
 }
 
+/**
+ * Last Mon–Fri working day of the week: Friday unless that date is a holiday,
+ * then walk back toward Monday.
+ */
+function lastWorkingDayOfWeek(weekStartIso) {
+  const monday = parseLocalDate(weekStartIso);
+  const friday = new Date(monday);
+  friday.setDate(monday.getDate() + 4);
+
+  for (let i = 0; i < 5; i++) {
+    const candidate = new Date(friday);
+    candidate.setDate(friday.getDate() - i);
+    const iso = formatLocalDate(candidate);
+    if (!isHoliday(iso)) {
+      return iso;
+    }
+  }
+
+  return formatLocalDate(friday);
+}
+
+/** True when today is this work week's last working day. */
+function isEarlyHolidayFilingDay() {
+  const todayIso = formatLocalDate(startOfToday());
+  const { start } = workWeekBounds(todayIso);
+  return todayIso === lastWorkingDayOfWeek(start);
+}
+
+/**
+ * Contiguous holiday run from next week's Monday.
+ * @returns {Set<string>}
+ */
+function leadingHolidayRun(nextWeekMondayIso) {
+  const run = new Set();
+  const day = parseLocalDate(nextWeekMondayIso);
+
+  for (let i = 0; i < 5; i++) {
+    const iso = formatLocalDate(day);
+    if (!isHoliday(iso)) {
+      break;
+    }
+    run.add(iso);
+    day.setDate(day.getDate() + 1);
+  }
+
+  return run;
+}
+
+function isInLeadingHolidayRun(isoDate) {
+  const todayIso = formatLocalDate(startOfToday());
+  const { start: todayWeekStart } = workWeekBounds(todayIso);
+  const nextMonday = parseLocalDate(todayWeekStart);
+  nextMonday.setDate(nextMonday.getDate() + 7);
+  return leadingHolidayRun(formatLocalDate(nextMonday)).has(isoDate);
+}
+
+function isEarlyHolidayAllowed(isoDate) {
+  return (
+    isHoliday(isoDate) &&
+    !isInCurrentWorkWeek(isoDate) &&
+    isEarlyHolidayFilingDay() &&
+    isInLeadingHolidayRun(isoDate)
+  );
+}
+
 function isRestrictedDay(isoDate) {
   const date = parseLocalDate(isoDate);
   return isWeekend(date) || isHoliday(isoDate);
@@ -93,7 +158,9 @@ export function isAllowedRequestDate(isoDate) {
   if (relaxedMode) return true;
   if (isBeforeToday(date)) return false;
   if (!isRestrictedDay(isoDate)) return true;
-  if (!isInCurrentWorkWeek(isoDate)) return false;
+  if (!isInCurrentWorkWeek(isoDate) && !isEarlyHolidayAllowed(isoDate)) {
+    return false;
+  }
   return !hasLeaveInWeek(isoDate);
 }
 
@@ -145,11 +212,12 @@ export function validateDateInput(showMessage = true) {
     } else if (
       !relaxedMode &&
       isRestrictedDay(value) &&
-      !isInCurrentWorkWeek(value)
+      !isInCurrentWorkWeek(value) &&
+      !isEarlyHolidayAllowed(value)
     ) {
       showToast(
         isHoliday(value)
-          ? "Only holidays in the current week can be selected."
+          ? "Only holidays in the current week, or next week's opening holiday run on the previous week's last working day, can be selected."
           : "Only weekends in the current week can be selected.",
         { type: "warning" },
       );
